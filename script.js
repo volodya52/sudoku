@@ -120,7 +120,8 @@ function getCombo() {
   return Math.min(1 + (streak - 3) * 0.5, 10);
 }
 
-// Начисление очков за правильную цифру: базовые очки уровня × комбо
+// Начисление очков за правильную цифру: базовые очки уровня × комбо.
+// Возвращает начисленную сумму; «+N» показывается после перерисовки поля.
 function addPointsForCorrect(r, c) {
   streak++;
   const combo = getCombo();
@@ -128,7 +129,6 @@ function addPointsForCorrect(r, c) {
   const gained = Math.round(LEVELS[difficulty].points * combo);
   score += gained;
   updateScoreDisplay();
-  showFloatingPoints(gained, r, c);
   updateComboDisplay(combo);
   return gained;
 }
@@ -199,7 +199,7 @@ function showFloatingPoints(gained, r, c) {
   span.className = "float-points";
   span.textContent = "+" + gained;
   cell.appendChild(span);
-  setTimeout(() => span.remove(), 900);
+  setTimeout(() => span.remove(), 1000);
 }
 
 // Всплывающее сообщение-предупреждение над цифрой в клетке.
@@ -366,7 +366,7 @@ function computeCoinsEarned() {
 }
 
 function updateHintsDisplay() {
-  hintsEl.textContent = hintsLeft;
+  // Счётчик в статус-баре убран — остаток подсказок виден на кнопке
   hintBtn.textContent = `💡 Подсказка (${hintsLeft})`;
 }
 
@@ -471,7 +471,6 @@ const diffModal = document.getElementById("diff-modal");
 const diffSelect = document.getElementById("diff-select");
 const pauseModal = document.getElementById("pause-modal");
 const coinsEl = document.getElementById("coins");
-const hintsEl = document.getElementById("hints");
 const mistakesMaxEl = document.getElementById("mistakes-max");
 const hintBtn = document.getElementById("hint");
 const shopScreen = document.getElementById("shop-screen");
@@ -696,13 +695,107 @@ function selectCell(r, c) {
 }
 
 // ============================================================
-//  Логика игры
+//  Анимации: верная цифра, закрытая линия/блок, победа
 // ============================================================
+
+// Клетка с верно поставленной цифрой «вспыхивает»
+function animateCorrectCell(r, c) {
+  const cell = boardEl.children[r * 9 + c];
+  if (!cell) return;
+  cell.classList.add("pop");
+  setTimeout(() => cell.classList.remove("pop"), 560);
+}
+
+// Правильно ли заполнена клетка
+function isCellCorrect(r, c) {
+  return board[r][c] !== 0 && board[r][c] === solution[r][c];
+}
+
+// Полностью закрытые единицы (строка, столбец, блок), проходящие через (r, c)
+function getCompletedUnits(r, c) {
+  const units = [];
+
+  const row = [];
+  for (let i = 0; i < 9; i++) row.push([r, i]);
+  if (row.every(([rr, cc]) => isCellCorrect(rr, cc))) units.push(row);
+
+  const col = [];
+  for (let i = 0; i < 9; i++) col.push([i, c]);
+  if (col.every(([rr, cc]) => isCellCorrect(rr, cc))) units.push(col);
+
+  const block = [];
+  const br = Math.floor(r / 3) * 3;
+  const bc = Math.floor(c / 3) * 3;
+  for (let i = br; i < br + 3; i++)
+    for (let j = bc; j < bc + 3; j++) block.push([i, j]);
+  if (block.every(([rr, cc]) => isCellCorrect(rr, cc))) units.push(block);
+
+  return units;
+}
+
+// Волна подсветки по только что закрытой линии/блоку
+function animateCompletedUnits(r, c) {
+  for (const unit of getCompletedUnits(r, c)) {
+    unit.forEach(([rr, cc], i) => {
+      const cell = boardEl.children[rr * 9 + cc];
+      if (!cell) return;
+      const delay = i * 45;
+      cell.classList.add("unit-flash");
+      cell.style.animationDelay = delay + "ms";
+      setTimeout(() => {
+        cell.classList.remove("unit-flash");
+        cell.style.animationDelay = "";
+      }, 820 + delay);
+    });
+  }
+}
+
+// Салют из конфетти на весь экран
+function spawnConfetti(count = 70) {
+  const colors = ["#ffc107", "#2ecc71", "#4a90d9", "#e74c3c", "#9b59b6", "#ff9800"];
+  for (let i = 0; i < count; i++) {
+    const piece = document.createElement("div");
+    piece.className = "confetti";
+    piece.style.left = Math.random() * 100 + "vw";
+    piece.style.background = colors[i % colors.length];
+    piece.style.animationDuration = 1.6 + Math.random() * 1.4 + "s";
+    piece.style.animationDelay = Math.random() * 0.5 + "s";
+    document.body.appendChild(piece);
+    setTimeout(() => piece.remove(), 3800);
+  }
+}
+
+// Победная анимация: волна по полю + конфетти + баннер,
+// затем показываем окно с итогами
+function playWinAnimation(onDone) {
+  // Снимаем подсветку выбранной клетки, чтобы волна была ровной
+  const selectedCell = boardEl.querySelector(".cell.selected");
+  if (selectedCell) selectedCell.classList.remove("selected");
+
+  [...boardEl.children].forEach((cell) => {
+    const r = Number(cell.dataset.row);
+    const c = Number(cell.dataset.col);
+    cell.classList.add("win-cell");
+    cell.style.animationDelay = (r + c) * 55 + "ms";
+  });
+
+  spawnConfetti();
+
+  const banner = document.createElement("div");
+  banner.className = "win-banner";
+  banner.textContent = "ПОБЕДА!";
+  document.body.appendChild(banner);
+  setTimeout(() => banner.remove(), 1600);
+
+  setTimeout(onDone, 1400);
+}
 
 function inputNumber(num) {
   if (gameOver || paused || !selected) return;
   const { r, c } = selected;
   if (puzzle[r][c] !== 0) return; // фиксированную клетку менять нельзя
+  let correctPlacement = false;
+  let gainedPoints = 0;
 
   // Верно поставленную цифру менять/стирать нельзя (защита от фарминга очков)
   if (board[r][c] !== 0 && board[r][c] === solution[r][c]) {
@@ -736,16 +829,24 @@ function inputNumber(num) {
         return;
       }
     } else {
-      addPointsForCorrect(r, c);
+      gainedPoints = addPointsForCorrect(r, c);
       checkDigitDone(num);
-      if (isSolved()) {
-        endGame(true);
-        return;
-      }
+      correctPlacement = true;
     }
   }
+
+  const won = correctPlacement && isSolved();
   saveGame(); // автосохранение после каждого хода
   renderBoard();
+
+  if (correctPlacement) {
+    // Анимация клетки, полностью закрытых линии/блока и «+N» над цифрой
+    animateCorrectCell(r, c);
+    animateCompletedUnits(r, c);
+    showFloatingPoints(gainedPoints, r, c);
+  }
+
+  if (won) endGame(true);
 }
 
 function isSolved() {
@@ -823,9 +924,13 @@ function giveHint() {
   updateHintsDisplay();
   penalizeHint();
   checkDigitDone(solution[r][c]);
-  showCellMessage(r, c, reason, { hint: true, duration: 3000 });
   saveGame();
   renderBoard();
+  // Подсказка ставится «победно» так же, как верная цифра
+  animateCorrectCell(r, c);
+  animateCompletedUnits(r, c);
+  // Сообщение добавляем ПОСЛЕ отрисовки, иначе renderBoard его сотрёт
+  showCellMessage(r, c, reason, { hint: true, duration: 3000 });
   if (isSolved()) {
     endGame(true);
     return;
@@ -839,6 +944,7 @@ function endGame(won) {
   clearSavedGame(); // игра завершена — сохранение больше не нужно
   const time = timerEl.textContent;
   const levelName = LEVELS[difficulty].name;
+  const showModal = () => modal.classList.remove("hidden");
 
   if (won) {
     // Записываем победу и проверяем разблокировку новых уровней
@@ -876,13 +982,16 @@ function endGame(won) {
       `Бонус за победу: +${levelBonus}, за скорость: +${speedBonus}<br>` +
       (isRecord ? `⭐ Новый рекорд уровня!` : `Рекорд уровня: ${best}`) +
       unlockMsg.replace(/\n/g, "<br>");
+    // Сначала салют и волна по полю, затем окно с итогами
+    playWinAnimation(showModal);
+    return;
   } else {
     updateStats(difficulty, { won: false });
     saveStats();
     modalTitle.textContent = "😢 Игра окончена";
     modalText.textContent = "Вы превысили лимит ошибок. Попробуйте ещё раз!";
   }
-  modal.classList.remove("hidden");
+  showModal();
 }
 
 function showMessage(text) {
